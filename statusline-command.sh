@@ -1,27 +1,48 @@
 #!/bin/sh
+# claude-statusline: two-line statusline for Claude Code
+# Renders context, 5-hour session, and 7-day weekly usage bars plus
+# working directory, effort level, and model.
+# Repo: https://github.com/KevanshGopani/claude-statusline
+
+# Portable ESC for ANSI escape stripping (GNU sed supports \x1b, BSD sed does not)
+ESC=$(printf '\033')
+
 input=$(cat)
 
-data=$(printf '%s' "$input" | node -e "
-let d='';
-process.stdin.on('data', c => d += c);
-process.stdin.on('end', () => {
-  try {
-    const o = JSON.parse(d);
-    const get = p => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
-    const fields = [
-      get('workspace.current_dir') || get('cwd') || 'unknown',
-      get('model.display_name') || 'unknown',
-      get('context_window.used_percentage') ?? '',
-      get('rate_limits.five_hour.used_percentage') ?? '',
-      get('rate_limits.five_hour.resets_at') ?? '',
-      get('rate_limits.seven_day.used_percentage') ?? '',
-      get('rate_limits.seven_day.resets_at') ?? '',
-      get('effort.level') ?? ''
-    ];
-    process.stdout.write(fields.join('\t'));
-  } catch (e) {}
-});
-")
+# Parse JSON in one Node.js call. Normalizes resets_at to a Unix timestamp
+# (accepts either a number or an ISO 8601 string). Emits tab-separated fields.
+# If node is unavailable or JSON is invalid, $data stays empty and the
+# statusline degrades gracefully to dashed bars.
+data=$(
+  printf '%s' "$input" | node -e '
+    let d = "";
+    process.stdin.on("data", c => d += c);
+    process.stdin.on("end", () => {
+      try {
+        const o = JSON.parse(d);
+        const get = p => p.split(".").reduce((a, k) => (a == null ? a : a[k]), o);
+        const toUnix = v => {
+          if (v == null || v === "") return "";
+          if (typeof v === "number" && isFinite(v)) return Math.floor(v);
+          const n = Date.parse(String(v));
+          return isNaN(n) ? "" : Math.floor(n / 1000);
+        };
+        const num = v => (typeof v === "number" && isFinite(v) ? v : (v == null ? "" : v));
+        const fields = [
+          get("workspace.current_dir") || get("cwd") || "unknown",
+          get("model.display_name") || "unknown",
+          num(get("context_window.used_percentage")),
+          num(get("rate_limits.five_hour.used_percentage")),
+          toUnix(get("rate_limits.five_hour.resets_at")),
+          num(get("rate_limits.seven_day.used_percentage")),
+          toUnix(get("rate_limits.seven_day.resets_at")),
+          get("effort.level") ?? ""
+        ];
+        process.stdout.write(fields.join("\t"));
+      } catch (e) {}
+    });
+  ' 2>/dev/null
+)
 
 cwd=$(printf '%s' "$data" | cut -f1)
 model=$(printf '%s' "$data" | cut -f2)
@@ -31,9 +52,17 @@ day_reset=$(printf '%s' "$data" | cut -f5)
 wk=$(printf '%s' "$data" | cut -f6)
 effort=$(printf '%s' "$data" | cut -f8)
 
+# Defaults when node is missing or JSON parsing failed
+[ -z "$cwd" ] && cwd="unknown"
+[ -z "$model" ] && model="unknown"
+
 countdown() {
   ts="$1"
   [ -z "$ts" ] && { printf -- "--"; return; }
+  # Guard against non-numeric values (would crash arithmetic expansion on some shells)
+  case "$ts" in
+    ''|*[!0-9]*) printf -- "--"; return ;;
+  esac
   now_s=$(date +%s)
   diff=$(( ts - now_s ))
   [ "$diff" -le 0 ] && { printf "0m"; return; }
@@ -65,12 +94,14 @@ bar() {
       empty="${empty}-"
       i=$((i+1))
     done
-    printf "${label_color}%s:\033[0m\033[90m[%s]\033[0m \033[90m--%%\033[0m" "$label" "$empty"
+    printf "%b%s:\033[0m\033[90m[%s]\033[0m \033[90m--%%\033[0m" "$label_color" "$label" "$empty"
     return
   fi
 
   p=$(printf "%.0f" "$pct" 2>/dev/null)
-  [ -z "$p" ] && p=0
+  case "$p" in
+    ''|*[!0-9-]*) p=0 ;;
+  esac
   filled=$(( p * width / 100 ))
   [ "$filled" -gt "$width" ] && filled=$width
   [ "$filled" -lt 0 ] && filled=0
@@ -91,11 +122,15 @@ bar() {
     i=$((i+1))
   done
 
-  printf "${label_color}%s:\033[0m[%b] ${color}%d%%\033[0m" "$label" "$inner" "$p"
+  printf "%b%s:\033[0m[%b] %b%d%%\033[0m" "$label_color" "$label" "$inner" "$color" "$p"
 }
 
+# Visible width: strip ANSI escape sequences, then count characters.
+# We use $ESC (literal escape byte) rather than \x1b so BSD sed (macOS) also works.
+# Strings measured here only contain ASCII outside of the stripped escapes, so
+# byte count == column count even when the shell locale is C.
 vlen() {
-  printf '%s' "$1" | sed 's/\x1b\[[0-9;]*m//g' | awk '{ printf "%d", length }'
+  printf '%s' "$1" | sed "s/${ESC}\[[0-9;]*m//g" | awk '{ printf "%d", length }'
 }
 
 if [ -z "$day_reset" ]; then
@@ -107,7 +142,7 @@ fi
 ctx_seg=$(bar "Context" "$ctx" "\033[1;96m" "$CONTEXT_BAR_WIDTH")
 wk_seg=$(bar "Weekly" "$wk" "\033[1;95m" "$CONTEXT_BAR_WIDTH")
 session_bar=$(bar "Session" "$day" "\033[1;94m" "$CONTEXT_BAR_WIDTH")
-session_seg=$(printf "%b \033[90m•\033[0m \033[92m%s\033[0m" "$session_bar" "$session_text")
+session_seg=$(printf "%b \033[90m*\033[0m \033[92m%s\033[0m" "$session_bar" "$session_text")
 cwd_seg=$(printf "\033[1;36m%s\033[0m" "$cwd")
 
 line1_left="${ctx_seg}  ${session_seg}  ${wk_seg}"
@@ -120,13 +155,15 @@ fi
 model_seg=$(printf "\033[1;33m%s\033[0m" "$model")
 
 if [ -n "$effort_seg" ]; then
-  line2_right=$(printf "%b  \033[90m│\033[0m  %b" "$effort_seg" "$model_seg")
+  line2_right=$(printf "%b  \033[90m|\033[0m  %b" "$effort_seg" "$model_seg")
 else
   line2_right="$model_seg"
 fi
 
 cols=$(tput cols 2>/dev/null)
-[ -z "$cols" ] && cols=120
+case "$cols" in
+  ''|*[!0-9]*) cols=120 ;;
+esac
 
 right_align() {
   left="$1"
