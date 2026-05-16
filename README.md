@@ -5,9 +5,9 @@ A custom statusline for [Claude Code](https://docs.claude.com/claude-code) that 
 ## Preview
 
 ```
-Context:[████████████████░░░░░░░░] 67%  Session:[██████░░░░░░░░░░░░░░░░░░] 25% • 3h 42m  Weekly:[████████░░░░░░░░░░░░░░░░] 33%
+Context:[████████████████░░░░░░░░] 67%  Session:[██████░░░░░░░░░░░░░░░░░░] 25% * 3h 42m  Weekly:[████████░░░░░░░░░░░░░░░░] 33%
 
-C:\Users\you\Projects\my-app                                       effort: high  │  Opus 4.7
+C:\Users\you\Projects\my-app                                       effort: high  |  Opus 4.7
 ```
 
 - **Color thresholds:** green < 60%, yellow < 85%, red ≥ 85%
@@ -54,10 +54,25 @@ chmod +x ~/.claude/statusline-command.sh
 
 ### 3. Wire it into Claude Code settings
 
-Edit `~/.claude/settings.json` and add the `statusLine` block (merge with existing settings if the file already has content):
+Open `~/.claude/settings.json` (create it if it doesn't exist) and add the `statusLine` block.
+
+If the file is empty or new, use this exactly:
 
 ```json
 {
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/.claude/statusline-command.sh"
+  }
+}
+```
+
+If the file **already has content**, merge the `statusLine` key into the existing object — do not replace the whole file. Example with other settings preserved:
+
+```json
+{
+  "theme": "dark",
+  "autoUpdatesChannel": "latest",
   "statusLine": {
     "type": "command",
     "command": "bash ~/.claude/statusline-command.sh"
@@ -102,7 +117,9 @@ curl -fsSL https://raw.githubusercontent.com/KevanshGopani/claude-statusline/mai
 
 ### 5. Wire it into Claude Code settings
 
-Edit `C:\Users\<YourName>\.claude\settings.json` (use Notepad, VS Code, or any text editor) and add:
+Open `C:\Users\<YourName>\.claude\settings.json` in any text editor (Notepad, VS Code, etc.) — create the file if it doesn't exist yet.
+
+If the file is empty or new:
 
 ```json
 {
@@ -113,7 +130,20 @@ Edit `C:\Users\<YourName>\.claude\settings.json` (use Notepad, VS Code, or any t
 }
 ```
 
-> The `bash` command works on Windows because Git Bash adds it to PATH. Claude Code runs the statusline command via the system shell.
+If the file **already has content**, merge the `statusLine` key into the existing object — do not replace the whole file. Example:
+
+```json
+{
+  "theme": "dark",
+  "autoUpdatesChannel": "latest",
+  "statusLine": {
+    "type": "command",
+    "command": "bash ~/.claude/statusline-command.sh"
+  }
+}
+```
+
+> The `bash` command works on Windows because Git Bash adds it to PATH during installation. If Claude Code reports `bash: command not found`, close and reopen Claude Code (so it picks up the updated PATH), or reinstall Git for Windows and ensure the "Use Git from the Windows Command Prompt" option is selected.
 
 ### 6. Restart Claude Code
 
@@ -130,7 +160,7 @@ Open `statusline-command.sh` and tweak these near the top:
 | `CONTEXT_BAR_WIDTH` | `24` | Width of the Context/Session/Weekly bars (characters) |
 | `DEFAULT_BAR_WIDTH` | `10` | Fallback bar width (currently unused by the main render) |
 
-Color thresholds live around lines 78–81 — change the percentage cutoffs or the ANSI 256-color codes:
+Color thresholds live inside the `bar()` function (around lines 109–111) — change the percentage cutoffs or the ANSI 256-color codes:
 
 ```sh
 if   [ "$p" -lt 60 ]; then color="\033[38;5;108m"   # green-ish
@@ -148,7 +178,7 @@ Claude Code pipes a JSON object to the statusline command on stdin every time th
 1. Reads stdin and uses a tiny Node.js one-liner to extract fields (`workspace.current_dir`, `model.display_name`, `context_window.used_percentage`, `rate_limits.five_hour.*`, `rate_limits.seven_day.*`, `effort.level`).
 2. Renders three progress bars with thresholded colors.
 3. Computes a countdown to the session reset timestamp.
-4. Right-aligns the second line (cwd ←→ effort │ model) using `tput cols`.
+4. Right-aligns the second line (cwd ←→ effort | model) using `tput cols`.
 
 Output is two lines separated by a blank line, with ANSI escape codes for color.
 
